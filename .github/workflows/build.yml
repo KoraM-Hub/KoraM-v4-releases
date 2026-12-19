@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, e.g. v4.0.0"
+        description: "Version to release, e.g. v1.0.0"
         required: true
       source_ref:
         description: "Branch of KoraM-v4-source to build"
@@ -141,9 +141,52 @@ jobs:
           path: KoraM-linux.tar.gz
           retention-days: 1
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC_REPO }}
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - name: Unpack the Android project
+        run: |
+          python3 - <<'EOF'
+          import base64, os, re
+          src = open("android_src.txt", encoding="utf-8").read()
+          parts = re.split(r"^=== FILE(\(b64\))?: (.+?) ===\n", src, flags=re.M)
+          for i in range(1, len(parts), 3):
+              flag, path, body = parts[i], parts[i + 1].strip(), parts[i + 2]
+              p = os.path.join("android", path)
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              if flag:
+                  open(p, "wb").write(base64.b64decode("".join(body.split())))
+              else:
+                  open(p, "w", encoding="utf-8", newline="\n").write(body)
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build APK
+        working-directory: android
+        env:
+          KORAM_VERSION: ${{ inputs.version }}
+        run: |
+          gradle --no-daemon :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../KoraM-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KoraM-android
+          path: KoraM-android.apk
+          retention-days: 1
+
   release:
-    needs: [windows, mac, mac-intel, linux]
-    if: ${{ always() && needs.windows.result == 'success' && (needs.mac.result == 'success' || needs.mac.result == 'skipped') && needs['mac-intel'].result == 'success' && needs.linux.result == 'success' }}
+    needs: [windows, mac, mac-intel, linux, android]
+    if: ${{ always() && needs.windows.result == 'success' && (needs.mac.result == 'success' || needs.mac.result == 'skipped') && needs['mac-intel'].result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -162,7 +205,7 @@ jobs:
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --clobber
           elif [ "$PRE" = "true" ]; then
-            gh release create "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --title "KoraM $VERSION (test build)" --notes "Test build for testers." --prerelease
+            gh release create "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --title "KoraM Hub $VERSION (test build)" --notes "Test build for testers." --prerelease
           else
-            gh release create "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --title "KoraM $VERSION" --notes ""
+            gh release create "$VERSION" out/* --repo "$GITHUB_REPOSITORY" --title "KoraM Hub $VERSION" --notes ""
           fi
